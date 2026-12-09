@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hediye Çekilişi</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0f1115;color:#eef1f6;font-family:system-ui,-apple-system,sans-serif;padding:20px}
+  .card{width:100%;max-width:400px;background:#171a21;border:1px solid #262b36;border-radius:16px;padding:24px;text-align:center}
+  h1{margin:0 0 8px;font-size:22px}
+  p{margin:0 0 18px;color:#9aa3b2;font-size:14px}
+  select,button{width:100%;padding:12px 14px;border-radius:10px;font-size:16px;border:1px solid #2e3442}
+  select{background:#0f1115;color:#eef1f6;margin-bottom:12px}
+  button{background:#3b82f6;color:#fff;border:none;font-weight:600;cursor:pointer}
+  button:disabled{opacity:.5;cursor:not-allowed}
+  .result{margin-top:18px;padding:16px;border-radius:12px;background:#111827;border:1px solid #263248;display:none}
+  .name{font-size:24px;font-weight:700;color:#60a5fa;margin-top:6px}
+  .warn{margin-top:8px;font-size:12px;color:#9aa3b2}
+  .err{margin-top:14px;font-size:13px;color:#f87171;display:none}
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>Hediye Çekilişi</h1>
+    <p>Adını seç ve kurayı çek. Sonuç sadece 1 kez gösterilir ve veritabanından silinir.</p>
+    <select id="giver">
+      <option value="">Yükleniyor...</option>
+    </select>
+    <button id="btn" disabled>Kura Çek</button>
+    <div id="err" class="err"></div>
+    <div id="res" class="result">
+      <div>Hediye alacağın kişi:</div>
+      <div id="target" class="name"></div>
+      <div class="warn">Kaydı veritabanından sildim, ekranı kapatmadan not al.</div>
+    </div>
+  </div>
+
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-app.js";
+import {
+  getFirestore,
+  collection,
+  doc,
+  getDocs,
+  runTransaction
+} from "https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js";
+
+// Firebase Console -> Project Settings -> Your apps -> Web app içindeki firebaseConfig'i buraya yapıştır:
+const firebaseConfig = {
+  apiKey: "BURAYA_API_KEY",
+  authDomain: "BURAYA_PROJECT_ID.firebaseapp.com",
+  projectId: "BURAYA_PROJECT_ID",
+  storageBucket: "BURAYA_PROJECT_ID.firebasestorage.app",
+  messagingSenderId: "BURAYA_SENDER_ID",
+  appId: "BURAYA_APP_ID"
+};
+
+const PEOPLE = [
+  "doruk",
+  "efe",
+  "melih erol",
+  "erol öz",
+  "tuna",
+  "yiğit",
+  "ömer ata",
+  "yalçın",
+  "bartu",
+  "osman"
+];
+
+const sel = document.getElementById("giver");
+const btn = document.getElementById("btn");
+const res = document.getElementById("res");
+const target = document.getElementById("target");
+const errBox = document.getElementById("err");
+
+function showErr(msg) {
+  errBox.textContent = msg;
+  errBox.style.display = "block";
+}
+
+function makeDerangement(names) {
+  const receivers = names.slice();
+  const buf = new Uint32Array(1);
+  while (true) {
+    for (let i = receivers.length - 1; i > 0; i--) {
+      crypto.getRandomValues(buf);
+      const j = buf[0] % (i + 1);
+      [receivers[i], receivers[j]] = [receivers[j], receivers[i]];
+    }
+    if (names.every((g, idx) => g !== receivers[idx])) {
+      return names.map((g, idx) => [g, receivers[idx]]);
+    }
+  }
+}
+
+if (firebaseConfig.projectId === "BURAYA_PROJECT_ID") {
+  sel.innerHTML = '<option value="">Firebase ayarı eksik</option>';
+  showErr("index.html içindeki firebaseConfig bilgilerini doldurman gerekiyor.");
+} else {
+  const app = initializeApp(firebaseConfig);
+  const db = getFirestore(app);
+  const metaRef = doc(db, "meta", "init");
+
+  async function ensureSeeded() {
+    await runTransaction(db, async (tx) => {
+      const metaSnap = await tx.get(metaRef);
+      if (metaSnap.exists()) return;
+      const pairs = makeDerangement(PEOPLE);
+      for (const [giver, receiver] of pairs) {
+        tx.set(doc(db, "draws", giver), { receiver });
+      }
+      tx.set(metaRef, { seeded: true, createdAt: Date.now() });
+    });
+  }
+
+  async function loadRemaining() {
+    const snap = await getDocs(collection(db, "draws"));
+    const remaining = snap.docs.map((d) => d.id).sort((a, b) => a.localeCompare(b, "tr"));
+    sel.innerHTML = '<option value="">-- Adını seç --</option>';
+    for (const name of remaining) {
+      const o = document.createElement("option");
+      o.value = name;
+      o.textContent = name;
+      sel.appendChild(o);
+    }
+    btn.disabled = remaining.length === 0;
+    if (remaining.length === 0) {
+      sel.innerHTML = '<option value="">Herkes kurasını çekti</option>';
+    }
+  }
+
+  btn.addEventListener("click", async () => {
+    const giver = sel.value;
+    if (!giver) return;
+    btn.disabled = true;
+    errBox.style.display = "none";
+    try {
+      const receiver = await runTransaction(db, async (tx) => {
+        const ref = doc(db, "draws", giver);
+        const snap = await tx.get(ref);
+        if (!snap.exists()) throw new Error("ALREADY_DRAWN");
+        const r = snap.data().receiver;
+        tx.delete(ref);
+        return r;
+      });
+      target.textContent = receiver;
+      res.style.display = "block";
+      await loadRemaining();
+    } catch (e) {
+      showErr(e.message === "ALREADY_DRAWN" ? "Bu kişi zaten kurasını çekti." : "Hata: " + e.message);
+      btn.disabled = false;
+    }
+  });
+
+  ensureSeeded()
+    .then(loadRemaining)
+    .catch((e) => showErr("Bağlantı hatası: " + e.message));
+}
+</script>
+</body>
+</html>
